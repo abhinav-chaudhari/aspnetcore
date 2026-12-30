@@ -14,7 +14,11 @@ public class DistributedSessionStore : ISessionStore
 {
     private readonly IDistributedCache _cache;
     private readonly ILoggerFactory _loggerFactory;
-
+    private readonly SessionMetrics? _metrics;
+    internal DistributedSessionStore(IDistributedCache cache, ILoggerFactory loggerFactory, SessionMetrics metrics) : this(cache, loggerFactory)
+    {
+        _metrics = metrics;
+    }
     /// <summary>
     /// Initializes a new instance of <see cref="DistributedSessionStore"/>.
     /// </summary>
@@ -35,6 +39,14 @@ public class DistributedSessionStore : ISessionStore
         ArgumentException.ThrowIfNullOrEmpty(sessionKey);
         ArgumentNullException.ThrowIfNull(tryEstablishSession);
 
-        return new DistributedSession(_cache, sessionKey, idleTimeout, ioTimeout, tryEstablishSession, _loggerFactory, isNewSessionKey);
+        return new DistributedSession(
+                                    _cache,
+                                    sessionKey,
+                                    idleTimeout,
+                                    ioTimeout,
+                                    tryEstablishSession,
+                                    _loggerFactory,
+                                    isNewSessionKey,
+                                    _metrics);
     }
 }

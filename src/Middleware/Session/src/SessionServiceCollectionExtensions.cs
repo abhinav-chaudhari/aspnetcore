@@ -5,6 +5,8 @@ using System.Diagnostics.CodeAnalysis;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Session;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Logging;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
@@ -23,8 +25,16 @@ public static class SessionServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        services.TryAddTransient<ISessionStore, DistributedSessionStore>();
+        services.TryAddTransient<ISessionStore>(static serviceProvider =>
+        new DistributedSessionStore(
+        serviceProvider.GetRequiredService<IDistributedCache>(),
+        serviceProvider.GetRequiredService<ILoggerFactory>(),
+        serviceProvider.GetRequiredService<SessionMetrics>()));
+        services.AddMetrics();
+        services.TryAddSingleton<SessionMetrics>();
+
         services.AddDataProtection();
+
         return services;
     }
 

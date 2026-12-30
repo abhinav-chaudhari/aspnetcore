@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Testing;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
+using System.Diagnostics.Metrics;
 
 namespace Microsoft.AspNetCore.Session;
 
@@ -1216,5 +1217,103 @@ public class SessionTests
             }
             return _cache.SetAsync(key, value, options);
         }
+    }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SessionMetrics_DoNotCountFailedOperations(bool asyncLoad)
+    {
+        var cache = new UnreliableCache(
+            new MemoryCache(new MemoryCacheOptions()))
+        {
+            DisableGet = true
+        };
+
+        using var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton<IDistributedCache>(cache)
+            .AddSession()
+            .BuildServiceProvider();
+
+        var meterFactory = services.GetRequiredService<IMeterFactory>();
+        var store = services.GetRequiredService<ISessionStore>();
+
+        var measurements = new Dictionary<string, long>();
+
+        using var listener = new MeterListener();
+
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (instrument.Meter.Name == SessionMetrics.MeterName &&
+                ReferenceEquals(instrument.Meter.Scope, meterFactory))
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+
+        listener.SetMeasurementEventCallback<long>(
+            (instrument, measurement, tags, state) =>
+            {
+                measurements[instrument.Name] =
+                    measurements.GetValueOrDefault(instrument.Name)
+                    + measurement;
+            });
+
+        listener.Start();
+
+        var session = store.Create(
+            "session-key",
+            TimeSpan.FromMinutes(20),
+            TimeSpan.FromSeconds(5),
+            () => true,
+            true);
+
+        // Failed cache read.
+        if (asyncLoad)
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => session.LoadAsync());
+        }
+        else
+        {
+            Assert.False(session.IsAvailable);
+        }
+
+        Assert.Empty(measurements);
+
+        // Restore cache reads but disable writes.
+        cache.DisableGet = false;
+        cache.DisableSetAsync = true;
+
+        session = store.Create(
+            "session-key",
+            TimeSpan.FromMinutes(20),
+            TimeSpan.FromSeconds(5),
+            () => true,
+            true);
+
+        await session.LoadAsync();
+
+        session.Set("key", new byte[] { 1 });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => session.CommitAsync());
+
+        Assert.Equal(1L,
+            measurements.GetValueOrDefault("aspnetcore.session.loaded"));
+
+        Assert.Equal(0L,
+            measurements.GetValueOrDefault("aspnetcore.session.created"));
+
+        Assert.Equal(0L,
+            measurements.GetValueOrDefault("aspnetcore.session.committed"));
+
+        // Retry after the cache recovers.
+        cache.DisableSetAsync = false;
+
+        await session.CommitAsync();
+
+        Assert.Equal(1L, measurements["aspnetcore.session.created"]);
+        Assert.Equal(1L, measurements["aspnetcore.session.committed"]);
     }
 }

@@ -36,6 +36,28 @@ public class DistributedSession : ISession
     private readonly bool _isNewSessionKey;
     private string? _sessionId;
     private byte[]? _sessionIdBytes;
+    private readonly SessionMetrics? _metrics;
+    private bool _isNewSessionEntry;
+    internal DistributedSession(
+    IDistributedCache cache,
+    string sessionKey,
+    TimeSpan idleTimeout,
+    TimeSpan ioTimeout,
+    Func<bool> tryEstablishSession,
+    ILoggerFactory loggerFactory,
+    bool isNewSessionKey,
+    SessionMetrics? metrics)
+    : this(
+        cache,
+        sessionKey,
+        idleTimeout,
+        ioTimeout,
+        tryEstablishSession,
+        loggerFactory,
+        isNewSessionKey)
+    {
+        _metrics = metrics;
+    }
 
     /// <summary>
     /// Initializes a new instance of <see cref="DistributedSession"/>.
@@ -182,6 +204,7 @@ public class DistributedSession : ISession
             try
             {
                 var data = _cache.Get(_sessionKey);
+                _isNewSessionEntry = data == null;
                 if (data != null)
                 {
                     Deserialize(new MemoryStream(data));
@@ -191,6 +214,7 @@ public class DistributedSession : ISession
                     _logger.AccessingExpiredSession(_sessionKey);
                 }
                 _isAvailable = true;
+                _metrics?.SessionLoaded();
             }
             catch (Exception exception)
             {
@@ -220,6 +244,7 @@ public class DistributedSession : ISession
                 {
                     cts.Token.ThrowIfCancellationRequested();
                     var data = await _cache.GetAsync(_sessionKey, cts.Token);
+                    _isNewSessionEntry = data == null;
                     if (data != null)
                     {
                         Deserialize(new MemoryStream(data));
@@ -237,6 +262,7 @@ public class DistributedSession : ISession
             }
             _isAvailable = true;
             _loaded = true;
+            _metrics?.SessionLoaded();
         }
     }
 
@@ -281,6 +307,13 @@ public class DistributedSession : ISession
                         stream.ToArray(),
                         new DistributedCacheEntryOptions().SetSlidingExpiration(_idleTimeout),
                         cts.Token);
+                    if (_isNewSessionEntry)
+                    {
+                        _metrics?.SessionCreated();
+                        _isNewSessionEntry = false;
+                    }
+
+                    _metrics?.SessionCommitted();
                     _isModified = false;
                     _logger.SessionStored(_sessionKey, Id, _store.Count);
                 }
